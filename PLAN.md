@@ -10,7 +10,7 @@ The user wants to learn app development while improving the product. Keep explan
 
 ## Current baseline
 
-The MVP already supports routines, exercise editing, active workout logging, history, estimated 1RM and weekly volume charts, JSON backup/import, and PWA install/offline behavior. The exercise library is small and currently filters by muscle group. The current automated suite has 17 core tests. See `PROGRESS.md` for validated status and known repository state.
+The MVP supports routines, exercise editing, active workout logging, history, estimated 1RM and weekly volume charts, JSON backup/import, and PWA install/offline behavior. The exercise library now has 91 built-in strength exercises, combined muscle/equipment filters, and written coaching details. The current automated suite has 21 tests. See `PROGRESS.md` for validated status and known repository state.
 
 ## Milestone 1 — Stabilize workout logging
 
@@ -61,11 +61,11 @@ Tasks:
 
 1. Open exercise details from the library, then extend the same detail view to routine editor and active workout selections.
 2. Show target muscles, equipment, concise setup and movement cues, common mistakes, and recent performance where available. Keep coaching copy exercise-specific and reviewed; initial pattern-based cues are a temporary baseline.
-3. Add demonstrations only when suitable media and reuse rights are clear. Keep text guidance usable without media; load media on demand and provide accessible descriptions.
+3. Later optional step: add curated exercise images or short GIF demonstrations. First check the reuse rights for each asset and record its source and attribution. Prefer a small selected set, load assets only when details open, and provide alt text plus a written fallback. Choose local/offline caching versus remote loading before adding assets.
 
-Acceptance: catalog entries have useful text guidance; details open from all three contexts; missing media does not break the view or offline text guidance.
+Acceptance: catalog entries have useful text guidance; details open from the library, planned workout, routine editor, and active session; missing media does not break the view or offline text guidance. For the optional media step, each image/GIF has documented reuse rights and attribution, loads without delaying text guidance, and has an accessible text alternative.
 
-Verification: test detail rendering and missing-media behavior; manually check mobile layout, keyboard access, and offline use.
+Verification: test detail rendering and missing-media behavior; manually check mobile layout, keyboard access, and offline use. Before optional media work, review licenses and attribution, then verify selected assets on phone and confirm the offline/cache-size decision.
 
 Learning record: explain the detail UI, content structure, accessibility, and media-loading choices.
 
@@ -75,29 +75,35 @@ Plan update (2026-10-22): the first detail screen now uses curated movement-fami
 
 Plan update (2026-10-22): the user found that the Add exercise picker did not include the new muscle/equipment filters. Milestone 3 Task 3 now explicitly covers both the library page and picker so users can filter while building a routine or adding to an active workout.
 
+Plan update (2026-10-23): the user asked to make two later activities explicit: adding exercise images/GIFs and spending time on the graphical interface. Milestone 4 now calls out a curated, rights-cleared media step with offline and accessibility requirements; Milestone 6 now includes user-led screen reviews, optional mockups, and iterative phone/desktop checks.
+
 ## Milestone 5 — Improve progress insights
 
 Tasks:
 
-1. Keep estimated 1RM, weekly volume, and personal records; add training consistency and weekly sets by muscle group.
-2. Make metric definitions clear and handle empty history and incomplete records without misleading totals.
+1. Add and test pure weekly calculations. Use Monday–Sunday calendar weeks; report saved session count and distinct training days so multiple sessions on one day are visible without inflating days. Count each valid set once for each distinct primary muscle tag on the exercise; exclude secondary muscles and incomplete or invalid sets.
+2. Display weekly training consistency and sets by primary muscle on the Progress screen while retaining estimated 1RM, weekly volume, and personal records. Label the definitions, including that a set can count toward multiple primary muscles.
+3. Display training volume by primary muscle for a selected completed session and a selected week. Use the existing `weight × reps` definition, credit volume to every unique primary muscle tag, and explain that multi-primary exercises make muscle subtotals overlap.
+4. Handle empty history and incomplete records without misleading totals.
+5. Keep the user-selected exercise-relative load and previous-session performance views separate. Relative load is the latest session's heaviest set weight divided by the previous session's estimated 1RM for that same exercise. Compare the latest and previous sessions' heaviest sets and Epley 1RM estimates. Also aggregate relative performance change: for exercises with a latest valid session in the recent eight-week window and an earlier usable estimate, compare their estimated 1RM change and show the median per primary muscle and overall. Count each exercise once overall; do not compare raw loads across different exercises or turn these views into an effort score. Show sample counts and when no reference exists.
 
-Acceptance: displayed metrics match saved sessions, including multiple sessions per week and exercises tagged to multiple muscles.
+Acceptance: calculations and displayed metrics match saved sessions, including multiple sessions in a week or on one day and exercises tagged to multiple primary muscles. Secondary muscle tags are not credited; counts and partial data are labeled clearly. Per-muscle volume is available for individual sessions and weeks using `weight × reps`, and overlapping primary-muscle credits are explained. Relative load and performance comparison use the same exercise's prior record and are labeled as estimates. Aggregates use median percentage change, count each exercise once overall, and show the number of compared exercises.
 
-Verification: add calculation tests using hand-checkable records; manually compare the charts and summaries to those records.
+Verification: test calculation helpers with hand-checkable records, empty history, multiple sessions/days, multi-primary exercises, and incomplete sets; manually compare the Progress screen to those records.
 
 Learning record: explain how session data becomes metrics and charts, including estimate limitations.
 
-## Milestone 6 — Collaboratively iterate on the interface
+## Milestone 6 — Explore and refine the graphical interface
 
 Tasks:
 
-1. Review current screens at desktop and phone sizes and collect the user's observations and ideas.
-2. Agree on and implement one focused UI change at a time; inspect it before selecting the next change.
+1. Review current screens at desktop and phone sizes with the user; collect observations, screenshots, sketches, and ideas for layout, navigation, colors, and readability. For the Progress page, refine the per-muscle volume view so it shows progression across sessions or weeks; the current session/week selectors are point-in-time snapshots and are an interim view.
+2. For a selected screen, explore a small visual proposal or mockup when useful, then agree on one focused change before implementation.
+3. Implement one UI change at a time and review the result at relevant screen sizes before choosing the next change.
 
-Acceptance: every change has clear before/after behavior and works at relevant screen sizes without disrupting workout logging.
+Acceptance: UI changes follow a user-reviewed before/after decision, work at relevant screen sizes, and do not disrupt workout logging. Keep a short record of the idea, decision, and outcome in `LEARNING_GUIDE.md`.
 
-Verification: run relevant checks and manually inspect changed screens at desktop and phone widths.
+Verification: run relevant checks and manually inspect changed screens at desktop and phone widths; test on the Android phone when a change affects the installed experience.
 
 Learning record: record the UI problem, decision, implementation area, and validation result for each completed change.
 
@@ -114,6 +120,22 @@ Acceptance: the app can be installed and launched directly from the Android home
 Verification: run `npm test`; manually check the installed Android experience, including offline launch and update behavior. Record if any phone/browser restriction requires reopening the app through the hosted URL.
 
 Learning record: maintain the component map for HTML, CSS, JavaScript, data storage, tests, local serving, PWA, and deployment.
+
+## Later core feature — Elapsed workout timer
+
+Add a timer for the full workout session, from starting a workout until it is saved or discarded. This is elapsed session time, not a between-set rest timer.
+
+Tasks:
+
+1. When a workout starts, save its start timestamp with the active draft. Display elapsed time during the session and keep it accurate if the app is backgrounded, closed, or reopened by calculating from the saved timestamp.
+2. On successful completion, record the elapsed duration with the saved session. Discarding a workout must not add a timed session to history; invalid sessions must not be saved as completed.
+3. Decide how duration appears in session history and progress before expanding it into duration-based charts or other analysis.
+
+Acceptance: elapsed time starts once per active workout, survives reload/backgrounding without resetting, and is saved only alongside a valid completed session. Existing sessions without a duration remain readable and display gracefully.
+
+Verification: add calculation and persistence tests for start, reload, completion, discard, invalid completion, and legacy sessions. Manually verify the timer on the installed Android app, including backgrounding and reopening during a workout.
+
+Learning record: explain why the app stores a start timestamp and computes elapsed time from the clock instead of incrementing a counter, and document the completed-session duration format.
 
 ## Later release-readiness decision — Downloadable Android app
 
@@ -133,6 +155,24 @@ Acceptance to enter implementation: the design and risks are documented and expl
 
 Learning record: if explored, explain the evidence and architecture behind the chosen approach and its limitations.
 
+## Optional later feature — User-selected weekly challenges
+
+Explore a light gamification layer after the core tracking and progress views are stable. One idea is to invite the user to match or exceed a previous week's activity or a personal lift benchmark, with an opt-in, user-controlled target.
+
+Tasks:
+
+1. Ask the user what kinds of challenges feel motivating and which ones should be avoided.
+2. Compare candidate targets such as completing a planned session, maintaining weekly set totals, or improving an exercise-specific result. Define how rest weeks, missed sessions, and sparse history are handled.
+3. Agree on an optional design before implementation. Avoid treating a weekly increase as a requirement or automatically encouraging heavier loads.
+
+Acceptance to enter implementation: a separate reviewed proposal defines the target, time window, user controls, language, and safeguards against pressure to increase every week.
+
+Learning record: if implemented, document how the challenge uses local workout data and how it avoids presenting a game score as a measure of health or training quality.
+
+Plan update (2026-10-24): the user requested training volume by muscle for a selected session and week. The app uses its existing weight-times-reps calculation and attributes volume to primary muscle tags, explaining that multi-primary exercises cause overlapping subtotals.
+
+Plan update (2026-10-24): the user clarified that selecting a single session or week is not the desired final view. They want to see per-muscle volume progression across sessions or weeks. Keep the current snapshot selectors as an interim implementation; refine the chart/interaction in the user-led Milestone 6 review when the desired view is clearer. Do not mark the muscle-volume display as final yet.
+
 ## Dependencies and risks
 
 - Stabilize logging before changing the storage model. Add profiles before expanding exercise metadata.
@@ -141,3 +181,9 @@ Learning record: if explored, explain the evidence and architecture behind the c
 - Media is optional and curated; no external content API or cloud service is assumed.
 - Browser UI, Android install, and offline behavior require manual verification beyond current automated tests.
 - Inspect the pre-existing `app.js` change before touching its wrapper/scope. Preserve unrelated user changes.
+
+Plan update (2026-10-24): added optional user-selected weekly challenges to a later stage at the user's request. A challenge design is not selected, and no gamification behavior is part of the current implementation scope.
+
+Plan update (2026-10-24): clarified Milestone 5 metric definitions before implementation. Weekly consistency reports both session count and distinct training days; weekly muscle set counts use primary muscle tags only and exclude invalid/incomplete sets, so calculation and UI results can be interpreted consistently.
+
+Plan update (2026-10-24): after discussing effort ratings and RIR uncertainty, the user selected exercise-relative load and comparison with previous performance for Milestone 5. Keep the measures separate: the first contextualizes the latest top-set load against the same exercise's prior estimated capacity; the second describes top-set and estimated-1RM change against that exercise's previous session. The user chose aggregate relative change for the current addition, using median percent change per primary muscle and overall. Do not compare kilograms across exercises or label either value as subjective effort. Removing RIR and changing its role in next-load recommendations remains undecided.
