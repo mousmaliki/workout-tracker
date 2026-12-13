@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../exercise-catalog.js';
 import '../core.js';
-const {STORAGE_KEY,loadData,saveData,createInitialData,defaultExercises,validateExerciseCatalog,finalizeSessionDraft,validateProfileDatabase,migrateToProfileDatabase,createProfile,syncBuiltInExerciseCatalog,loadProfileDatabase,saveProfileDatabase,findPreviousSession}=globalThis.MMPCore;
+const {STORAGE_KEY,loadData,saveData,createInitialData,defaultExercises,validateExerciseCatalog,finalizeSessionDraft,validateProfileDatabase,migrateToProfileDatabase,validateWorkoutTemplateDatabase,migrateProfileDatabaseV2ToV3,workoutAssignmentsForWeek,moveOrSwapWorkoutAssignment,moveWorkoutExerciseEntry,saveWorkoutWeek,resetWorkoutWeek,moveWorkoutToWeekday,createProfile,syncBuiltInExerciseCatalog,loadProfileDatabase,saveProfileDatabase,findPreviousSession,workoutExerciseDefaults,updateWorkoutExerciseDefaults}=globalThis.MMPCore;
 
 class MemoryStorage { constructor(){this.data=new Map()} getItem(k){return this.data.has(k)?this.data.get(k):null} setItem(k,v){this.data.set(k,String(v))} }
 
@@ -10,6 +10,21 @@ test('creates the sample three-day plans without inventing workout history',()=>
   const data=loadData(new MemoryStorage());
   assert.deepEqual(data.plans.map(p=>p.day),['Monday','Wednesday','Friday']);
   assert.equal(data.sessions.length,0);
+});
+test('workout type defaults provide editable set, rep, and rest starting points',()=>{
+  const exercise=defaultExercises.find(item=>item.id==='base-0');
+  assert.deepEqual(workoutExerciseDefaults('strength',exercise),{sets:3,repsMin:5,repsMax:5,restSeconds:180});
+  assert.deepEqual(workoutExerciseDefaults('hypertrophy',exercise),{sets:3,repsMin:8,repsMax:12,restSeconds:90});
+  assert.deepEqual(workoutExerciseDefaults('endurance',exercise),{sets:3,repsMin:15,repsMax:15,restSeconds:60});
+  assert.deepEqual(workoutExerciseDefaults('',exercise),{sets:3,repsMin:exercise.minReps,repsMax:exercise.maxReps,restSeconds:90});
+});
+test('changing workout type updates inherited targets and can preserve customized exercise settings',()=>{
+  const source=[{entryId:'default',exerciseId:'base-0',...workoutExerciseDefaults('hypertrophy',defaultExercises[0]),inheritsDefaults:true},{entryId:'custom',exerciseId:'base-0',sets:4,repsMin:6,repsMax:8,restSeconds:150,inheritsDefaults:false}],snapshot=structuredClone(source);
+  const inheritedOnly=updateWorkoutExerciseDefaults(source,'strength',defaultExercises);
+  assert.deepEqual(inheritedOnly[0],{entryId:'default',exerciseId:'base-0',...workoutExerciseDefaults('strength',defaultExercises[0]),inheritsDefaults:true});
+  assert.deepEqual(inheritedOnly[1],source[1]);assert.deepEqual(source,snapshot,'changing defaults must not mutate the editor source');
+  const all=updateWorkoutExerciseDefaults(source,'endurance',defaultExercises,{updateAll:true});
+  assert.deepEqual(all.map(({sets,repsMin,repsMax,restSeconds})=>({sets,repsMin,repsMax,restSeconds})),[workoutExerciseDefaults('endurance',defaultExercises[0]),workoutExerciseDefaults('endurance',defaultExercises[0])]);
 });
 test('persists user workout data so a fresh load restores it',()=>{
   const storage=new MemoryStorage(),data=createInitialData();
@@ -111,6 +126,121 @@ test('migration accepts legacy imports and full profile backups without mutating
   const legacy=createInitialData(),multi=migrateToProfileDatabase(legacy);multi.profiles.push(createProfile('other','Other'));const multiCopy=JSON.stringify(multi);
   const importedLegacy=migrateToProfileDatabase(legacy),importedMulti=migrateToProfileDatabase(multi);
   assert.equal(importedLegacy.profiles.length,1);assert.equal(importedMulti.profiles.length,2);assert.equal(JSON.stringify(multi),multiCopy);assert.equal(validateProfileDatabase(importedMulti),true);
+});
+test('pure version 2 to 3 migration separates templates from weekday defaults and preserves user records',()=>{
+  const legacy=createInitialData(),v2=migrateToProfileDatabase(legacy),profile=v2.profiles[0];
+  profile.plans[0].exerciseIds.push(profile.plans[0].exerciseIds[0]);
+  profile.plans[0].type='strength';profile.plans[0].targetMuscles=['Back','Legs'];profile.plans[0].notes='Start with the compound lifts.';
+  profile.workoutPreferences={status:'complete',goal:'strength',experience:'beginner',equipment:['barbell','dumbbell']};
+  profile.sessions.push({id:'history-1',date:'2026-10-20',name:'Back & legs',planId:'monday',exercises:[{exerciseId:profile.plans[0].exerciseIds[0],sets:[{weight:50,reps:10,rir:2}]}],startedAt:'2026-10-20T18:00:00.000Z',finishedAt:'2026-10-20T18:45:00.000Z'});
+  profile.activeDraft={id:'draft-1',date:'2026-10-21',name:'Back & legs',planId:'monday',notes:'keep draft',exercises:[{exerciseId:profile.plans[0].exerciseIds[0],sets:[{weight:'52.5',reps:8,rir:2}]}]};
+  const second=createProfile('profile-second','Second');second.plans=second.plans.slice(0,1);second.workoutPreferences={status:'skipped',equipment:[]};v2.profiles.push(second);
+  const before=JSON.stringify(v2),sessionBefore=JSON.stringify(profile.sessions),draftBefore=JSON.stringify(profile.activeDraft),migrated=migrateProfileDatabaseV2ToV3(v2),first=migrated.profiles[0];
+  assert.equal(JSON.stringify(v2),before,'migration must not mutate the input');
+  assert.equal(migrated.version,3);assert.equal(migrated.activeProfileId,v2.activeProfileId);assert.equal(validateWorkoutTemplateDatabase(migrated),true);
+  assert.equal('plans' in first,false);assert.deepEqual(first.workoutTemplates.map(({id,name})=>({id,name})),profile.plans.map(({id,name})=>({id,name})));
+  assert.equal(first.workoutTemplates[0].type,'strength');assert.deepEqual(first.workoutTemplates[0].targetMuscles,['Back','Legs']);assert.equal(first.workoutTemplates[0].notes,'Start with the compound lifts.');
+  assert.deepEqual(first.workoutTemplates[0].exercises,profile.plans[0].exerciseIds.map((exerciseId,index)=>({entryId:`entry-${index+1}`,exerciseId})));
+  assert.equal(first.workoutTemplates[0].exercises.at(-1).exerciseId,profile.plans[0].exerciseIds[0],'a repeated exercise stays as its own ordered template entry');
+  assert.notEqual(first.workoutTemplates[0].exercises.at(-1).entryId,first.workoutTemplates[0].exercises[0].entryId,'repeated exercise entries get distinct IDs');
+  assert.deepEqual(first.schedule.weeklyDefaults,profile.plans.map(plan=>({id:`legacy-${plan.id}`,templateId:plan.id,weekday:plan.day,source:'legacy'})));
+  assert.deepEqual(first.schedule.weeks,{});assert.equal(first.workoutTemplates[0].id,'monday');
+  assert.equal(JSON.stringify(first.sessions),sessionBefore);assert.equal(JSON.stringify(first.activeDraft),draftBefore);
+  assert.deepEqual(first.workoutPreferences,profile.workoutPreferences);assert.deepEqual(migrated.profiles[1].workoutPreferences,second.workoutPreferences);
+  assert.equal(migrated.profiles[1].workoutTemplates.length,1);
+});
+test('optional workout details survive local storage, JSON backup, and version 3 conversion',()=>{
+  const database=migrateToProfileDatabase(createInitialData()),plan=database.profiles[0].plans[0],storage=new MemoryStorage();
+  plan.type='hypertrophy';plan.targetMuscles=['Chest','Triceps'];plan.notes='Keep the rest periods consistent.';
+  const exerciseId=plan.exerciseIds[0];plan.exerciseIds=[exerciseId,exerciseId];plan.exerciseEntries=[{entryId:'custom-a',exerciseId,sets:4,repsMin:6,repsMax:8,restSeconds:120,inheritsDefaults:false},{entryId:'custom-b',exerciseId,sets:2,repsMin:12,repsMax:15,restSeconds:75,inheritsDefaults:false}];
+  assert.equal(validateProfileDatabase(database),true);
+  saveProfileDatabase(database,storage);
+  const restored=loadProfileDatabase(storage),backup=JSON.parse(JSON.stringify(restored)),imported=migrateToProfileDatabase(backup),v3=migrateProfileDatabaseV2ToV3(imported),template=v3.profiles[0].workoutTemplates[0];
+  assert.equal(imported.profiles[0].plans[0].type,'hypertrophy');assert.deepEqual(imported.profiles[0].plans[0].targetMuscles,['Chest','Triceps']);assert.equal(imported.profiles[0].plans[0].notes,'Keep the rest periods consistent.');
+  assert.equal(template.type,'hypertrophy');assert.deepEqual(template.targetMuscles,['Chest','Triceps']);assert.equal(template.notes,'Keep the rest periods consistent.');
+  assert.deepEqual(template.exercises,plan.exerciseEntries,'duplicate exercises retain separate identities and prescriptions through migration');
+  const invalid=structuredClone(database);invalid.profiles[0].plans[0].targetMuscles=['Chest','Chest'];assert.equal(validateProfileDatabase(invalid),false);
+  const invalidType=structuredClone(database);invalidType.profiles[0].plans[0].type='power';assert.equal(validateProfileDatabase(invalidType),false);
+  const invalidPrescription=structuredClone(database);invalidPrescription.profiles[0].plans[0].exerciseEntries[0].repsMax=4;assert.equal(validateProfileDatabase(invalidPrescription),false);
+});
+test('version 2 weekly schedule saves date-specific changes and resets to legacy defaults',()=>{
+  const database=migrateToProfileDatabase(createInitialData()),profile=database.profiles[0],weekStart='2026-12-07',baseline=workoutAssignmentsForWeek(profile,weekStart).assignments,session={id:'kept-session',date:'2026-12-01',exercises:[]},draft={id:'kept-draft',planId:'monday',exercises:[]};profile.sessions.push(session);profile.activeDraft=draft;
+  const changed=baseline.filter(item=>item.weekday!=='Monday').concat({weekday:'Tuesday',templateId:'monday'}),updated=saveWorkoutWeek(profile,weekStart,changed);
+  assert.equal(validateProfileDatabase({...database,profiles:[updated]}),true);
+  assert.deepEqual(updated.sessions,[session]);assert.deepEqual(updated.activeDraft,draft);
+  assert.deepEqual(workoutAssignmentsForWeek(updated,weekStart).assignments,changed);
+  assert.deepEqual(workoutAssignmentsForWeek(profile,'2026-12-14').assignments,baseline,'other weeks continue to use the recurring legacy days');
+  assert.deepEqual(profile.weeklySchedule,undefined,'saving a schedule does not mutate the source profile');
+  const reset=resetWorkoutWeek(updated,weekStart);
+  assert.deepEqual(workoutAssignmentsForWeek(reset,weekStart).assignments,baseline);
+  assert.equal(reset.weeklySchedule,undefined);
+  assert.throws(()=>saveWorkoutWeek(profile,weekStart,[{weekday:'Monday',templateId:'monday'},{weekday:'Monday',templateId:'friday'}]),/one saved workout/);
+  assert.throws(()=>saveWorkoutWeek(profile,weekStart,[{weekday:'Monday',templateId:'missing'}]),/one saved workout/);
+});
+test('version 2 weekly schedule survives local storage and JSON backup round-trips',()=>{
+  const database=migrateToProfileDatabase(createInitialData()),profile=database.profiles[0],storage=new MemoryStorage(),weekStart='2026-12-07';
+  database.profiles[0]=saveWorkoutWeek(profile,weekStart,[{weekday:'Tuesday',templateId:'monday'},{weekday:'Wednesday',templateId:'wednesday'}]);
+  saveProfileDatabase(database,storage);
+  const restored=loadProfileDatabase(storage),imported=migrateToProfileDatabase(JSON.parse(JSON.stringify(restored)));
+  assert.deepEqual(workoutAssignmentsForWeek(restored.profiles[0],weekStart).assignments,database.profiles[0].weeklySchedule.weeks[weekStart].assignments);
+  assert.deepEqual(imported,restored);
+});
+test('dragging a scheduled workout swaps an occupied day or moves to a rest day',()=>{
+  const assignments=[{weekday:'Monday',templateId:'push'},{weekday:'Wednesday',templateId:'pull'},{weekday:'Friday',templateId:'legs'}],snapshot=structuredClone(assignments);
+  const swapped=moveOrSwapWorkoutAssignment(assignments,'Monday','Wednesday');
+  assert.deepEqual(swapped,[{weekday:'Wednesday',templateId:'push'},{weekday:'Monday',templateId:'pull'},{weekday:'Friday',templateId:'legs'}]);
+  const moved=moveOrSwapWorkoutAssignment(assignments,'Monday','Tuesday');
+  assert.deepEqual(moved,[{weekday:'Tuesday',templateId:'push'},{weekday:'Wednesday',templateId:'pull'},{weekday:'Friday',templateId:'legs'}]);
+  assert.deepEqual(assignments,snapshot,'drag transforms must not mutate the current schedule');
+  assert.deepEqual(moveOrSwapWorkoutAssignment(assignments,'Monday','Monday'),assignments);
+  assert.throws(()=>moveOrSwapWorkoutAssignment(assignments,'Tuesday','Monday'),/has a workout assigned/);
+  assert.throws(()=>moveOrSwapWorkoutAssignment(assignments,'Monday','Restday'),/valid schedule days/);
+});
+test('workout exercise entries reorder independently, including repeated exercise IDs',()=>{
+  const entries=['press','row','press','curl'],original=[...entries],moved=moveWorkoutExerciseEntry(entries,2,0);
+  assert.deepEqual(moved,['press','press','row','curl']);
+  assert.deepEqual(moveWorkoutExerciseEntry(entries,0,3),['row','press','curl','press']);
+  assert.deepEqual(moveWorkoutExerciseEntry(entries,1,1),entries);
+  assert.deepEqual(entries,original,'reordering must not mutate the saved source list');
+  assert.throws(()=>moveWorkoutExerciseEntry(entries,-1,1),/valid exercise positions/);
+  assert.throws(()=>moveWorkoutExerciseEntry(entries,0,4),/valid exercise positions/);
+  const configured=[{entryId:'copy-a',exerciseId:'press',sets:4},{entryId:'copy-b',exerciseId:'press',sets:2}];
+  assert.deepEqual(moveWorkoutExerciseEntry(configured,0,1),[configured[1],configured[0]],'reordering a repeated exercise moves its complete independent prescription');
+});
+test('version 1 data can pass through the pure v2 and v3 migrations; v3 migration is repeatable',()=>{
+  const legacy=createInitialData();legacy.sessions.push({id:'legacy-history',date:'2026-10-20',exercises:[]});
+  const v2=migrateToProfileDatabase(legacy),v3=migrateProfileDatabaseV2ToV3(v2),again=migrateProfileDatabaseV2ToV3(v3);
+  assert.equal(validateWorkoutTemplateDatabase(v3),true);assert.deepEqual(again,v3);assert.notStrictEqual(again,v3,'repeat migration returns a fresh copy');
+  assert.deepEqual(JSON.parse(JSON.stringify(v3)),JSON.parse(JSON.stringify(again)),'version 3 backup data remains JSON round-trip safe');
+});
+test('weekly schedule inherits defaults and moves a workout only within the selected week',()=>{
+  const v3=migrateProfileDatabaseV2ToV3(migrateToProfileDatabase(createInitialData())),profile=v3.profiles[0],snapshot=JSON.stringify(profile),weekStart='2026-12-07';
+  const inherited=workoutAssignmentsForWeek(profile,weekStart);
+  assert.deepEqual(inherited.assignments,profile.schedule.weeklyDefaults.map(({weekday,templateId})=>({weekday,templateId})));
+  const moved=moveWorkoutToWeekday(profile,'monday','Tuesday',weekStart);
+  assert.equal(JSON.stringify(profile),snapshot,'schedule edit must not mutate the original profile');
+  assert.equal(validateWorkoutTemplateDatabase({...v3,profiles:[moved]}),true);
+  assert.equal(moved.schedule.weeks[weekStart].assignments.some(item=>item.templateId==='monday'&&item.weekday==='Monday'),false);
+  assert.equal(moved.schedule.weeks[weekStart].assignments.some(item=>item.templateId==='monday'&&item.weekday==='Tuesday'),true);
+  assert.equal(workoutAssignmentsForWeek(profile,'2026-12-14').assignments.find(item=>item.templateId==='monday').weekday,'Monday','future weeks continue to inherit their recurring default');
+  const movedAgain=moveWorkoutToWeekday(moved,'wednesday','Monday',weekStart);
+  assert.equal(workoutAssignmentsForWeek(movedAgain,weekStart).assignments.find(item=>item.templateId==='wednesday').weekday,'Monday');
+  assert.throws(()=>moveWorkoutToWeekday(moved,'monday','Friday',weekStart),/already has a workout/);
+  assert.throws(()=>workoutAssignmentsForWeek(profile,'2026-12-08'),/valid Monday/);
+});
+test('version 3 migration carries forward saved version 2 week overrides',()=>{
+  const v2=migrateToProfileDatabase(createInitialData());v2.profiles[0].weeklySchedule={weeks:{'2026-12-07':{assignments:[{weekday:'Tuesday',templateId:'monday'},{weekday:'Thursday',templateId:'friday'}]}}};
+  const v3=migrateProfileDatabaseV2ToV3(v2);
+  assert.equal(validateWorkoutTemplateDatabase(v3),true);
+  assert.deepEqual(v3.profiles[0].schedule.weeks,v2.profiles[0].weeklySchedule.weeks);
+  assert.equal('weeklySchedule' in v3.profiles[0],false);
+});
+test('version 3 validator rejects broken template links and non-Monday schedule keys',()=>{
+  const v3=migrateProfileDatabaseV2ToV3(migrateToProfileDatabase(createInitialData()));
+  const brokenReference=structuredClone(v3);brokenReference.profiles[0].schedule.weeklyDefaults[0].templateId='missing';
+  const badWeek=structuredClone(v3);badWeek.profiles[0].schedule.weeks['2026-10-20']={assignments:[]};
+  assert.equal(validateWorkoutTemplateDatabase(brokenReference),false);assert.equal(validateWorkoutTemplateDatabase(badWeek),false);
+  assert.throws(()=>migrateProfileDatabaseV2ToV3({version:2,profiles:[]}),/not valid for version 3 migration/);
 });
 test('exercise catalog has stable unique IDs and complete muscle, equipment, and rep metadata',()=>{
   assert.equal(validateExerciseCatalog(defaultExercises),true);

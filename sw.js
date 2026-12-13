@@ -1,13 +1,15 @@
 const CACHE_PREFIX = 'my-muscle-progress-';
-const CACHE_NAME = `${CACHE_PREFIX}v4`;
+const CACHE_NAME = `${CACHE_PREFIX}v19`;
 const APP_FILES = [
   './',
   './index.html',
   './styles.css',
   './exercise-catalog.js',
   './exercise-guides.js',
+  './premade-workouts.js',
   './core.js',
   './app.js',
+  './assets/home-workout-hero.png',
   './manifest.webmanifest',
   './icons/app-icon-192.png',
   './icons/app-icon-512.png',

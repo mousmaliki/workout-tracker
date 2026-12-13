@@ -2,7 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../exercise-catalog.js';
 import '../core.js';
-const {recommendNext,estimatedOneRepMax,muscleVolumeForSession,weeklyTrainingMetrics,compareExercisePerformance,aggregateExercisePerformanceChange}=globalThis.MMPCore;
+const {recommendNext,estimatedOneRepMax,muscleVolumeForSession,muscleVolumeProgression,weeklyTrainingMetrics,homeWeeklyMetrics,compareExercisePerformance,aggregateExercisePerformanceChange,withoutWorkoutPlan}=globalThis.MMPCore;
+
+test('removing a workout template preserves saved sessions and an active draft',()=>{
+  const session={id:'session-1',name:'Push day'},draft={id:'draft-1',planId:'plan-1'},profile={plans:[{id:'plan-1'},{id:'plan-2'}],weeklySchedule:{weeks:{'2026-12-07':{assignments:[{weekday:'Monday',templateId:'plan-1'},{weekday:'Wednesday',templateId:'plan-2'}]}}},sessions:[session],activeDraft:draft};
+  const result=withoutWorkoutPlan(profile,'plan-1');
+  assert.deepEqual(result.plans,[{id:'plan-2'}]);
+  assert.deepEqual(result.weeklySchedule.weeks['2026-12-07'].assignments,[{weekday:'Wednesday',templateId:'plan-2'}]);
+  assert.deepEqual(profile.plans,[{id:'plan-1'},{id:'plan-2'}]);
+  assert.strictEqual(result.sessions,profile.sessions);
+  assert.strictEqual(result.activeDraft,profile.activeDraft);
+});
 
 test('starts without a previous session at the minimum rep target',()=>{
   assert.deepEqual(recommendNext([], {minReps:8,maxReps:12}),{weight:null,reps:8,action:'start',reason:'Start with a manageable weight and aim for 8 reps.'});
@@ -50,6 +60,54 @@ test('credits valid sets to unique primary muscles and ignores secondary or inco
 test('returns no weekly metrics for empty or malformed session data',()=>{
   assert.deepEqual(weeklyTrainingMetrics([],[]),[]);
   assert.deepEqual(weeklyTrainingMetrics([{date:'not-a-date',exercises:[]},{date:'2026-02-30',exercises:[]}],[]),[]);
+});
+test('summarizes current-week sessions, daily volume, previous-week volume, and streak from saved sessions',()=>{
+  const sessions=[
+    {id:'last-week',date:'2026-11-27',exercises:[{sets:[{weight:40,reps:5}]}]},
+    {id:'monday-a',date:'2026-11-30',exercises:[{sets:[{weight:10,reps:10},{weight:'',reps:8}]}]},
+    {id:'monday-b',date:'2026-11-30',exercises:[{sets:[{weight:20,reps:5}]}]},
+    {id:'tuesday',date:'2026-12-01',exercises:[{sets:[{weight:5,reps:10}]}]}
+  ];
+  const metrics=homeWeeklyMetrics(sessions,{throughDate:new Date('2026-12-02T12:00:00Z')});
+  assert.equal(metrics.sessionsThisWeek,3);
+  assert.equal(metrics.thisWeekVolume,250);
+  assert.equal(metrics.previousWeekVolume,200);
+  assert.equal(metrics.currentStreak,2);
+  assert.equal(metrics.days[0].date,'2026-11-30');
+  assert.equal(metrics.days[0].trained,true);
+  assert.equal(metrics.days[0].volume,200);
+  assert.equal(metrics.days[1].trained,true);
+  assert.equal(metrics.days[1].volume,50);
+});
+test('muscle volume progression shows one muscle across the latest sessions in date order',()=>{
+  const exercises=[{id:'bench',primaryMuscles:['Chest','Chest']},{id:'row',primaryMuscles:['Back']}];
+  const sessions=[
+    {id:'b2',name:'Push B',date:'2026-12-02',exercises:[{exerciseId:'bench',sets:[{weight:60,reps:10}]}]},
+    {id:'r1',name:'Pull',date:'2026-12-01',exercises:[{exerciseId:'row',sets:[{weight:30,reps:10}]}]},
+    {id:'b1',name:'Push A',date:'2026-11-30',exercises:[{exerciseId:'bench',sets:[{weight:50,reps:10}]}]}
+  ];
+  const result=muscleVolumeProgression(sessions,exercises,{muscle:'Chest',period:'session',limit:3});
+  assert.deepEqual(result.map(({id,value})=>({id,value})),[{id:'b1',value:500},{id:'r1',value:0},{id:'b2',value:600}]);
+  assert.deepEqual(muscleVolumeProgression(sessions,exercises,{muscle:'Chest',period:'session',limit:1}).map(({id})=>id),['b2']);
+});
+test('muscle volume progression aggregates weekly totals and includes zero-volume weeks',()=>{
+  const exercises=[{id:'bench',primaryMuscles:['Chest']}];
+  const sessions=[
+    {id:'late',date:'2026-12-02',exercises:[{exerciseId:'bench',sets:[{weight:60,reps:10}]}]},
+    {id:'early',date:'2026-11-30',exercises:[{exerciseId:'bench',sets:[{weight:50,reps:10}]}]}
+  ];
+  const result=muscleVolumeProgression(sessions,exercises,{muscle:'Chest',period:'week',limit:2,throughDate:'2026-12-02'});
+  assert.deepEqual(result,[{date:'2026-11-23',value:0},{date:'2026-11-30',value:1100}]);
+  assert.deepEqual(muscleVolumeProgression([],exercises,{muscle:'Chest'}),[]);
+  assert.deepEqual(muscleVolumeProgression(sessions,exercises,{muscle:'',period:'session'}),[]);
+});
+test('home weekly metrics handle empty history and allow a streak through yesterday',()=>{
+  const empty=homeWeeklyMetrics([],{throughDate:'2026-12-02'});
+  assert.equal(empty.sessionsThisWeek,0);
+  assert.equal(empty.thisWeekVolume,0);
+  assert.equal(empty.currentStreak,0);
+  const yesterday=homeWeeklyMetrics([{date:'2026-12-01',exercises:[]}],{throughDate:'2026-12-02'});
+  assert.equal(yesterday.currentStreak,1);
 });
 test('compares latest exercise performance and load with the prior session for that exercise',()=>{
   const sessions=[
