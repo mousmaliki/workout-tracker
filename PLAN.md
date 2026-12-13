@@ -151,13 +151,15 @@ Tasks:
 
 1. When a workout starts, save its start timestamp with the active draft. Display elapsed time during the session and keep it accurate if the app is backgrounded, closed, or reopened by calculating from the saved timestamp.
 2. On successful completion, record the elapsed duration with the saved session. Discarding a workout must not add a timed session to history; invalid sessions must not be saved as completed.
-3. Decide how duration appears in session history and progress before expanding it into duration-based charts or other analysis.
+3. Show elapsed time in the workout summary and expanded session-history details. Keep older sessions without timing data readable and omit a duration value rather than guessing. Do not add duration-based progress charts in this task; revisit them only if duration analysis is useful after basic collection has been validated.
 
 Acceptance: elapsed time starts once per active workout, survives reload/backgrounding without resetting, and is saved only alongside a valid completed session. Existing sessions without a duration remain readable and display gracefully.
 
 Verification: add calculation and persistence tests for start, reload, completion, discard, invalid completion, and legacy sessions. Manually verify the timer on the installed Android app, including backgrounding and reopening during a workout.
 
 Learning record: explain why the app stores a start timestamp and computes elapsed time from the clock instead of incrementing a counter, and document the completed-session duration format.
+
+Plan decision (2026-12-13): store completed duration as whole seconds, derived from the saved start and finish timestamps. Show it in the completion summary and expanded History details; do not add duration charts yet. Legacy sessions without valid timing remain readable without a fabricated duration.
 
 ## Later release-readiness decision — Downloadable Android app
 

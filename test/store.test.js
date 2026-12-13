@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../exercise-catalog.js';
 import '../core.js';
-const {STORAGE_KEY,loadData,saveData,createInitialData,defaultExercises,validateExerciseCatalog,finalizeSessionDraft,validateProfileDatabase,migrateToProfileDatabase,validateWorkoutTemplateDatabase,migrateProfileDatabaseV2ToV3,workoutAssignmentsForWeek,moveOrSwapWorkoutAssignment,moveWorkoutExerciseEntry,saveWorkoutWeek,resetWorkoutWeek,moveWorkoutToWeekday,createProfile,syncBuiltInExerciseCatalog,loadProfileDatabase,saveProfileDatabase,findPreviousSession,workoutExerciseDefaults,updateWorkoutExerciseDefaults}=globalThis.MMPCore;
+const {STORAGE_KEY,loadData,saveData,createInitialData,defaultExercises,validateExerciseCatalog,finalizeSessionDraft,elapsedSecondsBetween,sessionDurationSeconds,formatElapsedDuration,validateProfileDatabase,migrateToProfileDatabase,validateWorkoutTemplateDatabase,migrateProfileDatabaseV2ToV3,workoutAssignmentsForWeek,moveOrSwapWorkoutAssignment,moveWorkoutExerciseEntry,saveWorkoutWeek,resetWorkoutWeek,moveWorkoutToWeekday,createProfile,syncBuiltInExerciseCatalog,loadProfileDatabase,saveProfileDatabase,findPreviousSession,workoutExerciseDefaults,updateWorkoutExerciseDefaults}=globalThis.MMPCore;
 
 class MemoryStorage { constructor(){this.data=new Map()} getItem(k){return this.data.has(k)?this.data.get(k):null} setItem(k,v){this.data.set(k,String(v))} }
 
@@ -45,12 +45,13 @@ test('preserves saved sessions when routine and exercise details are edited',()=
   assert.equal(restored.exercises[0].name,'Updated exercise');
   assert.deepEqual(restored.sessions,data.sessions);
 });
-test('restores an active workout draft with edited, added, and removed sets',()=>{
+test('restores an active workout draft with its original start time and edited sets',()=>{
   const storage=new MemoryStorage(),data=createInitialData();
-  data.activeDraft={id:'draft-1',date:'2026-10-21',name:'Back & legs',notes:'Steady session',exercises:[{exerciseId:'base-0',sets:[{weight:'50',reps:10,rir:2},{weight:'55',reps:8,rir:2}]}]};
+  data.activeDraft={id:'draft-1',date:'2026-10-21',name:'Back & legs',notes:'Steady session',startedAt:'2026-10-21T17:00:00.000Z',exercises:[{exerciseId:'base-0',sets:[{weight:'50',reps:10,rir:2},{weight:'55',reps:8,rir:2}]}]};
   saveData(data,storage);
   const resumed=loadData(storage);
   assert.equal(resumed.activeDraft.id,'draft-1');
+  assert.equal(resumed.activeDraft.startedAt,'2026-10-21T17:00:00.000Z');
   assert.equal(resumed.activeDraft.exercises[0].sets[1].weight,'55');
   resumed.activeDraft.exercises[0].sets[0].weight='52.5';
   resumed.activeDraft.exercises[0].sets.push({weight:'',reps:8,rir:2});
@@ -60,23 +61,37 @@ test('restores an active workout draft with edited, added, and removed sets',()=
   assert.equal(restoredAgain.activeDraft.notes,'Steady session');
   assert.deepEqual(restoredAgain.activeDraft.exercises[0].sets,[{weight:'52.5',reps:10,rir:2},{weight:'',reps:8,rir:2}]);
 });
-test('finalizes a workout using only complete, valid sets',()=>{
-  const draft={id:'draft-2',date:'2026-10-21',name:'Test session',notes:'Felt good',exercises:[
+test('finalizes a workout with elapsed duration and only complete, valid sets',()=>{
+  const draft={id:'draft-2',date:'2026-10-21',name:'Test session',notes:'Felt good',startedAt:'2026-10-21T17:30:00.000Z',exercises:[
     {exerciseId:'base-0',sets:[{weight:'40',reps:'10',rir:'2'},{weight:'',reps:'8',rir:'2'},{weight:'bad',reps:'8',rir:'2'},{weight:'40',reps:'0',rir:'2'},{weight:'-1',reps:'8',rir:'2'}]},
     {exerciseId:'base-1',sets:[{weight:'0',reps:'12',rir:''},{weight:'10',reps:'8',rir:'99'}]}
   ]};
   const completed=finalizeSessionDraft(draft,'2026-10-21T18:00:00.000Z');
   assert.equal(completed.finishedAt,'2026-10-21T18:00:00.000Z');
+  assert.equal(completed.durationSeconds,1800);
   assert.equal(completed.notes,'Felt good');
   assert.deepEqual(completed.exercises,[
     {exerciseId:'base-0',sets:[{weight:40,reps:10,rir:2}]},
     {exerciseId:'base-1',sets:[{weight:0,reps:12,rir:0},{weight:10,reps:8,rir:0}]}
   ]);
+  const storage=new MemoryStorage(),database=migrateToProfileDatabase(createInitialData());database.profiles[0].sessions.push(completed);saveProfileDatabase(database,storage);
+  assert.equal(loadProfileDatabase(storage).profiles[0].sessions[0].durationSeconds,1800,'completed elapsed time remains saved with profile workout history');
   assert.equal(typeof draft.exercises[0].sets[0].weight,'string','finalizing should not mutate the active draft');
 });
 test('does not finalize a session without exercises or a valid logged set',()=>{
   assert.throws(()=>finalizeSessionDraft({exercises:[]}),/Add at least one exercise/);
   assert.throws(()=>finalizeSessionDraft({exercises:[{exerciseId:'base-0',sets:[{weight:'',reps:8,rir:2},{weight:'bad',reps:8,rir:2}]}]}),/Log at least one set/);
+});
+test('elapsed duration handles valid, malformed, reversed, and legacy timestamps',()=>{
+  assert.equal(elapsedSecondsBetween('2026-10-21T17:00:00.000Z','2026-10-21T18:01:05.900Z'),3665);
+  assert.equal(elapsedSecondsBetween('invalid','2026-10-21T18:00:00.000Z'),null);
+  assert.equal(elapsedSecondsBetween('2026-10-21T18:00:00.000Z','2026-10-21T17:00:00.000Z'),null);
+  assert.equal(sessionDurationSeconds({startedAt:'2026-10-21T17:00:00.000Z',finishedAt:'2026-10-21T17:45:00.000Z'}),2700,'legacy records with timestamps can show a derived duration');
+  assert.equal(sessionDurationSeconds({date:'2026-10-21',exercises:[]}),null,'legacy records without timing remain readable without an invented value');
+  assert.equal(sessionDurationSeconds({durationSeconds:125,startedAt:'invalid'}),125,'stored duration takes precedence over timestamps');
+  assert.equal(formatElapsedDuration(3665),'1h 01m');
+  assert.equal(formatElapsedDuration(125),'2m 05s');
+  assert.equal(formatElapsedDuration(null),'');
 });
 test('rejects malformed backups and finds most recent exercise performance',()=>{
   const storage=new MemoryStorage();storage.setItem(STORAGE_KEY,'{"sessions":[]}');
