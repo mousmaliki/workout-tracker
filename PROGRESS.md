@@ -267,3 +267,9 @@ Read the complete UX-F entries referenced by actions 01-26 and checked each agai
 Validation: `npm.cmd test` passes 70/70; `node --check app.js`, `core.js`, and `sw.js` pass; `git diff --check` has no whitespace errors. Added preservation coverage for duplicate-entry notes, favorites, settings, profile isolation, reordering and v3 conversion. An isolated LinkeDOM smoke run passed startup, builder, major navigation, active set completion/correction, partial save and schedule entry. The smoke harness uses a stubbed DOM; it cannot prove actual layout, mobile keyboard/touch, service-worker, wake-lock or alert behavior. Browser access was unavailable and the installed Android build has not been visually/device reviewed. Do not describe P0-P2 as device-accepted until the acceptance cases in P0_P2_AUDIT.md are checked on Android.
 
 Next: refresh the local app on the phone and work through the Android review checklist in P0_P2_AUDIT.md, reporting any failures. No commit, push or deployment was made.
+
+### 2026-12-14 - GitHub Pages deployment diagnosis
+
+The latest pushed commit did not reach the live site because its GitHub Pages Actions build failed. The failure annotation identified invalid UTF-8 bytes in `LEARNING_GUIDE.md`. Converted the stray Windows-1252 curly quotation marks to UTF-8 while preserving the other existing file bytes. Local validation confirms the complete guide now decodes as UTF-8. The fix has not been committed or pushed, so deployment remains pending.
+
+Next: commit and push `LEARNING_GUIDE.md` and `PROGRESS.md`, then confirm the GitHub Pages workflow succeeds before refreshing the phone app.
