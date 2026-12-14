@@ -17,16 +17,17 @@ test('removing a workout template preserves saved sessions and an active draft',
 test('starts without a previous session at the minimum rep target',()=>{
   assert.deepEqual(recommendNext([], {minReps:8,maxReps:12}),{weight:null,reps:8,action:'start',reason:'Start with a manageable weight and aim for 8 reps.'});
 });
-test('increases load only when every set reaches max reps with at least 2 RIR',()=>{
+test('increases load when every set reaches max reps without relying on RIR estimates',()=>{
   const result=recommendNext([{weight:40,reps:12,rir:2},{weight:40,reps:12,rir:3}],{minReps:8,maxReps:12,increment:2.5});
   assert.equal(result.action,'increase');assert.equal(result.weight,42.5);assert.equal(result.reps,8);
+  assert.equal(recommendNext([{weight:40,reps:12,rir:0}],{minReps:8,maxReps:12}).action,'increase','RIR is not used to gate this optional rep-range suggestion');
 });
-test('holds load and suggests one more rep when a set is below range top or RIR is too low',()=>{
-  const result=recommendNext([{weight:40,reps:12,rir:1},{weight:40,reps:10,rir:3}],{minReps:8,maxReps:12});
+test('holds load and suggests one more rep when a set is below range top',()=>{
+  const result=recommendNext([{weight:40,reps:12},{weight:40,reps:10}],{minReps:8,maxReps:12});
   assert.equal(result.action,'hold');assert.equal(result.weight,40);assert.deepEqual(result.reps,[12,11]);
 });
 test('caps next rep targets at max reps and estimates 1RM',()=>{
-  assert.deepEqual(recommendNext([{weight:40,reps:12,rir:1}],{minReps:8,maxReps:12}).reps,[12]);
+  assert.deepEqual(recommendNext([{weight:40,reps:11}],{minReps:8,maxReps:12}).reps,[12]);
   assert.equal(estimatedOneRepMax(60,10),80);assert.equal(estimatedOneRepMax(0,10),0);
 });
 test('groups completed sessions into Monday weeks and counts distinct training days',()=>{
@@ -61,9 +62,10 @@ test('returns no weekly metrics for empty or malformed session data',()=>{
   assert.deepEqual(weeklyTrainingMetrics([],[]),[]);
   assert.deepEqual(weeklyTrainingMetrics([{date:'not-a-date',exercises:[]},{date:'2026-02-30',exercises:[]}],[]),[]);
 });
-test('summarizes current-week sessions, daily volume, previous-week volume, and streak from saved sessions',()=>{
+test('compares only matching elapsed weekdays and summarizes current-week sessions',()=>{
   const sessions=[
-    {id:'last-week',date:'2026-11-27',exercises:[{sets:[{weight:40,reps:5}]}]},
+    {id:'last-week-match',date:'2026-11-25',exercises:[{sets:[{weight:20,reps:10}]}]},
+    {id:'last-week-later',date:'2026-11-27',exercises:[{sets:[{weight:100,reps:10}]}]},
     {id:'monday-a',date:'2026-11-30',exercises:[{sets:[{weight:10,reps:10},{weight:'',reps:8}]}]},
     {id:'monday-b',date:'2026-11-30',exercises:[{sets:[{weight:20,reps:5}]}]},
     {id:'tuesday',date:'2026-12-01',exercises:[{sets:[{weight:5,reps:10}]}]}
@@ -72,6 +74,9 @@ test('summarizes current-week sessions, daily volume, previous-week volume, and 
   assert.equal(metrics.sessionsThisWeek,3);
   assert.equal(metrics.thisWeekVolume,250);
   assert.equal(metrics.previousWeekVolume,200);
+  assert.equal(metrics.volumeChangePercent,25);
+  assert.equal(metrics.volumeChangeLabel,'+25%');
+  assert.equal(metrics.comparisonDays,3);
   assert.equal(metrics.currentStreak,2);
   assert.equal(metrics.days[0].date,'2026-11-30');
   assert.equal(metrics.days[0].trained,true);
@@ -105,7 +110,10 @@ test('home weekly metrics handle empty history and allow a streak through yester
   const empty=homeWeeklyMetrics([],{throughDate:'2026-12-02'});
   assert.equal(empty.sessionsThisWeek,0);
   assert.equal(empty.thisWeekVolume,0);
+  assert.equal(empty.volumeChangeLabel,'—');
   assert.equal(empty.currentStreak,0);
+  const firstWeek=homeWeeklyMetrics([{date:'2026-12-01',exercises:[]}],{throughDate:'2026-12-02'});assert.equal(firstWeek.volumeChangeLabel,'First week');
+  const noMondayTraining=homeWeeklyMetrics([{date:'2026-11-30',exercises:[{sets:[{weight:40,reps:8}]}]}],{throughDate:'2026-12-07'});assert.equal(noMondayTraining.sessionsThisWeek,0);assert.equal(noMondayTraining.volumeChangeLabel,'—');
   const yesterday=homeWeeklyMetrics([{date:'2026-12-01',exercises:[]}],{throughDate:'2026-12-02'});
   assert.equal(yesterday.currentStreak,1);
 });

@@ -9,8 +9,8 @@
   "display_override": ["standalone"],
   "orientation": "portrait-primary",
   "prefer_related_applications": false,
-  "background_color": "#f3f7fc",
-  "theme_color": "#1769aa",
+  "background_color": "#080d18",
+  "theme_color": "#080d18",
   "icons": [
     {
       "src": "./icons/app-icon-192.png",

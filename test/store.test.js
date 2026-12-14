@@ -2,9 +2,27 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../exercise-catalog.js';
 import '../core.js';
-const {STORAGE_KEY,loadData,saveData,createInitialData,defaultExercises,validateExerciseCatalog,finalizeSessionDraft,elapsedSecondsBetween,sessionDurationSeconds,formatElapsedDuration,validateProfileDatabase,migrateToProfileDatabase,validateWorkoutTemplateDatabase,migrateProfileDatabaseV2ToV3,workoutAssignmentsForWeek,moveOrSwapWorkoutAssignment,moveWorkoutExerciseEntry,saveWorkoutWeek,resetWorkoutWeek,moveWorkoutToWeekday,createProfile,syncBuiltInExerciseCatalog,loadProfileDatabase,saveProfileDatabase,findPreviousSession,workoutExerciseDefaults,updateWorkoutExerciseDefaults}=globalThis.MMPCore;
+const {STORAGE_KEY,loadData,saveData,createInitialData,defaultExercises,validateExerciseCatalog,finalizeSessionDraft,saveFinishedSessionToProfileDatabase,editSavedWorkoutSet,nextWorkoutExerciseTransition,startTransitionRestTimer,isPendingWorkoutExercise,isValidWorkoutSet,editCompletedWorkoutSet,undoCompletedWorkoutSet,carryForwardSetResults,workoutLoadConvention,trainingVolumeForSession,muscleVolumeForSession,compareExercisePerformance,elapsedSecondsBetween,sessionDurationSeconds,formatElapsedDuration,validateProfileDatabase,validateWorkoutPrograms,applyWorkoutProgram,migrateToProfileDatabase,validateWorkoutTemplateDatabase,migrateProfileDatabaseV2ToV3,workoutAssignmentsForWeek,moveOrSwapWorkoutAssignment,moveWorkoutExerciseEntry,saveWorkoutWeek,resetWorkoutWeek,moveWorkoutToWeekday,createProfile,withoutWorkoutPlan,syncBuiltInExerciseCatalog,loadProfileDatabaseState,loadProfileDatabase,saveProfileDatabase,findPreviousSession,workoutExerciseDefaults,updateWorkoutExerciseDefaults}=globalThis.MMPCore;
 
 class MemoryStorage { constructor(){this.data=new Map()} getItem(k){return this.data.has(k)?this.data.get(k):null} setItem(k,v){this.data.set(k,String(v))} }
+
+test('duplicate entry notes and personal discovery/settings survive backup without crossing profiles',()=>{
+  const db=migrateToProfileDatabase(createInitialData()),p=db.profiles[0],exercise=p.exercises[0],defaults=workoutExerciseDefaults('strength',exercise);
+  p.plans[0].exerciseIds=[exercise.id,exercise.id];p.plans[0].exerciseEntries=[{...defaults,entryId:'one',exerciseId:exercise.id,notes:'Seat 4'},{...defaults,entryId:'two',exerciseId:exercise.id,notes:'Seat 7'}];
+  p.favoriteExerciseIds=[exercise.id];p.favoriteWorkoutIds=[p.plans[0].id];p.uiPreferences={rir:false,increment:1.25,keepAwake:true};db.profiles.push(createProfile('second','Second'));
+  const storage=new MemoryStorage();saveProfileDatabase(db,storage);const restored=migrateToProfileDatabase(JSON.parse(storage.getItem(STORAGE_KEY)));
+  assert.deepEqual(restored.profiles[0].plans[0].exerciseEntries.map(e=>e.notes),['Seat 4','Seat 7']);assert.equal(restored.profiles[0].uiPreferences.increment,1.25);assert.deepEqual(restored.profiles[0].favoriteExerciseIds,[exercise.id]);assert.equal(restored.profiles[1].favoriteExerciseIds,undefined);
+  const moved=moveWorkoutExerciseEntry(restored.profiles[0].plans[0].exerciseEntries,0,1);assert.equal(moved[0].notes,'Seat 7');assert.equal(moved[1].notes,'Seat 4');
+  const migrated=migrateProfileDatabaseV2ToV3(restored);assert.deepEqual(migrated.profiles[0].workoutTemplates[0].exercises.map(e=>e.notes),['Seat 4','Seat 7']);
+});
+
+test('startup classifies missing, valid, legacy, unreadable, unsupported and inaccessible storage without unsafe writes',()=>{
+  const empty=new MemoryStorage(),missing=loadProfileDatabaseState(empty);assert.equal(missing.state,'empty');assert.equal(missing.canPersist,true);assert.equal(empty.getItem(STORAGE_KEY),null);
+  const legacy=createInitialData();legacy.sessions.push({id:'old-session',date:'2026-12-01',exercises:[]});const legacyStorage=new MemoryStorage();legacyStorage.setItem(STORAGE_KEY,JSON.stringify(legacy));const loadedLegacy=loadProfileDatabaseState(legacyStorage);assert.equal(loadedLegacy.state,'legacy');assert.equal(loadedLegacy.needsSave,true);assert.equal(loadedLegacy.database.profiles[0].sessions[0].id,'old-session');assert.equal(legacyStorage.getItem(STORAGE_KEY),JSON.stringify(legacy),'inspection does not migrate-write before startup guards run');
+  const validStorage=new MemoryStorage();saveProfileDatabase(migrateToProfileDatabase(createInitialData()),validStorage);assert.equal(loadProfileDatabaseState(validStorage).state,'valid');
+  for(const [raw,state] of [['{broken','unreadable'],[JSON.stringify({version:99,history:['keep']}),'unsupported']]){const storage=new MemoryStorage();storage.setItem(STORAGE_KEY,raw);const result=loadProfileDatabaseState(storage);assert.equal(result.state,state);assert.equal(result.canPersist,false);assert.equal(storage.getItem(STORAGE_KEY),raw);assert.throws(()=>loadProfileDatabase(storage),/left unchanged/)}
+  const inaccessible={getItem(){throw new Error('blocked')},setItem(){throw new Error('must not write')}};assert.equal(loadProfileDatabaseState(inaccessible).state,'unavailable');assert.equal(loadProfileDatabaseState(inaccessible).canPersist,false);
+});
 
 test('creates the sample three-day plans without inventing workout history',()=>{
   const data=loadData(new MemoryStorage());
@@ -17,6 +35,58 @@ test('workout type defaults provide editable set, rep, and rest starting points'
   assert.deepEqual(workoutExerciseDefaults('hypertrophy',exercise),{sets:3,repsMin:8,repsMax:12,restSeconds:90});
   assert.deepEqual(workoutExerciseDefaults('endurance',exercise),{sets:3,repsMin:15,repsMax:15,restSeconds:60});
   assert.deepEqual(workoutExerciseDefaults('',exercise),{sets:3,repsMin:exercise.minReps,repsMax:exercise.maxReps,restSeconds:90});
+});
+test('set validation accepts zero load and decimal weights but rejects missing, negative, fractional or out-of-range reps',()=>{
+  assert.equal(isValidWorkoutSet({weight:'0',reps:'1'}),true);assert.equal(isValidWorkoutSet({weight:'52.75',reps:'8'}),true);
+  for(const set of [{weight:'',reps:'8'},{weight:'-0.5',reps:'8'},{weight:'Infinity',reps:'8'},{weight:'20',reps:'0'},{weight:'20',reps:'8.5'},{weight:'20',reps:'201'}])assert.equal(isValidWorkoutSet(set),false,JSON.stringify(set));
+});
+test('completed-set corrections target a duplicate entry, preserve prescriptions and do not double count',()=>{
+  const draft={id:'edit-draft',exercises:[{exerciseId:'base-0',targetRestSeconds:120,sets:[{weight:'20',reps:'8',rir:2,completed:true}]},{exerciseId:'base-0',targetRestSeconds:60,sets:[{weight:'30',reps:'6',rir:2,completed:true}]}],restTimer:{durationSeconds:60,startedAt:'2026-12-14T10:00:00.000Z',pausedRemainingSeconds:null,nextLabel:'Set 2',completedSet:{exerciseIndex:1,setIndex:0}}},before=structuredClone(draft);
+  const corrected=editCompletedWorkoutSet(draft,0,0,{weight:'22.5',reps:'9',rir:''});assert.equal(corrected.exercises[0].sets[0].weight,'22.5');assert.equal(corrected.exercises[0].sets[0].completed,true);assert.equal('rir' in corrected.exercises[0].sets[0],false);assert.equal(corrected.exercises[1].sets[0].weight,'30');assert.equal(corrected.exercises[0].targetRestSeconds,120);assert.deepEqual(corrected.restTimer,before.restTimer);assert.deepEqual(draft,before,'editing does not mutate the live source until the app swaps to the corrected draft');
+  assert.throws(()=>editCompletedWorkoutSet(draft,0,0,{weight:'-1',reps:'9',rir:''}),/weight of 0 or more/);
+  const reopened=undoCompletedWorkoutSet(draft,1,0);assert.equal(reopened.exercises[1].sets[0].completed,false);assert.equal(reopened.focusExerciseIndex,1);assert.equal(reopened.restTimer,null,'undoing the set that started this rest clears only its timer');assert.equal(draft.exercises[1].sets[0].completed,true);
+});
+test('actual set results replace untouched suggestions and preserve deliberate future-set overrides',()=>{
+  const completed={weight:'22',reps:'11',completed:true},suggested={weight:'24',reps:8,weightUserEdited:false,repsUserEdited:false,completed:false},custom={weight:'20',reps:6,weightUserEdited:true,repsUserEdited:true,completed:false};
+  assert.deepEqual(carryForwardSetResults(completed,suggested),{weight:'22',reps:'11',weightUserEdited:false,repsUserEdited:false,completed:false});assert.deepEqual(carryForwardSetResults(completed,custom),custom);
+  const legacyEdited={weight:'30',reps:7,completed:false};assert.deepEqual(carryForwardSetResults(completed,legacyEdited),legacyEdited,'old drafts without edit markers conservatively keep their values');
+});
+test('deferred and skipped exercises do not become the next automatic transition',()=>{
+  const entries=[{sets:[{completed:true}]},{deferred:true,sets:[{completed:false}]},{skipped:true,sets:[{completed:false}]},{sets:[{completed:false}]}];
+  assert.equal(isPendingWorkoutExercise(entries[1]),false);assert.deepEqual(nextWorkoutExerciseTransition(entries,0),{fromIndex:0,toIndex:3});
+});
+test('between-exercise rest starts on explicit entry and belongs to the completed transition',()=>{
+  const entries=[{targetRestSeconds:60,sets:[{weight:20,reps:8,completed:true}]},{exerciseId:'next',targetRestSeconds:90,sets:[{completed:false}]}],transition={fromIndex:0,toIndex:1};
+  assert.equal(startTransitionRestTimer(entries,transition,{startedAt:'2026-12-14T10:00:00.000Z',nextLabel:'Lat pulldown, Set 1'}).durationSeconds,90);assert.deepEqual(startTransitionRestTimer(entries,transition,{startedAt:'2026-12-14T10:00:00.000Z',nextLabel:'Lat pulldown, Set 1'}).completedSet,{exerciseIndex:0,setIndex:0});assert.equal(startTransitionRestTimer(entries,{fromIndex:0,toIndex:1},{startedAt:'2026-12-14T10:00:00.000Z'}).nextLabel,'Next exercise, Set 1');
+});
+test('saved history set correction is atomic, profile-scoped, and recomputes from the changed record',()=>{
+  const storage=new MemoryStorage(),database=migrateToProfileDatabase(createInitialData()),profile=database.profiles[0],other=createProfile('another','Another');database.profiles.push(other);profile.sessions.push({id:'history-edit',date:'2026-12-01',name:'Chest',exercises:[{exerciseId:'base-0',sets:[{weight:20,reps:8},{weight:30,reps:6}]}]});saveProfileDatabase(database,storage);const before=storage.getItem(STORAGE_KEY),broken={getItem:key=>storage.getItem(key),setItem:()=>{throw new Error('disk full')}};
+  assert.throws(()=>editSavedWorkoutSet(database,profile.id,'history-edit',0,1,{weight:'32.5',reps:'7',rir:''},broken),/disk full/);assert.equal(storage.getItem(STORAGE_KEY),before);
+  const corrected=editSavedWorkoutSet(database,profile.id,'history-edit',0,1,{weight:'32.5',reps:'7',rir:''},storage),reloaded=loadProfileDatabase(storage),saved=reloaded.profiles.find(item=>item.id===profile.id).sessions[0];assert.equal(saved.exercises[0].sets[0].weight,20);assert.equal(saved.exercises[0].sets[1].weight,32.5);assert.equal(saved.exercises[0].sets[1].reps,7);assert.equal(corrected.profiles.find(item=>item.id===other.id).sessions.length,0);
+});
+test('exercise load conventions are explicit and comparisons never mix modes or invent assistance strength',()=>{
+  const dumbbell=defaultExercises.find(item=>item.equipment.includes('dumbbell')),barbell=defaultExercises.find(item=>item.equipment.includes('barbell'));assert.equal(workoutLoadConvention(dumbbell).id,'per-hand-load');assert.match(workoutLoadConvention(dumbbell).help,/one hand/);assert.equal(workoutLoadConvention(barbell).id,'total-free-weight');
+  const sessions=[{id:'legacy',date:'2026-10-01',exercises:[{exerciseId:'x',sets:[{weight:20,reps:8}]}]},{id:'per-hand',date:'2026-10-10',exercises:[{exerciseId:'x',loadConvention:'per-hand-load',sets:[{weight:22,reps:8}]}]},{id:'assistance',date:'2026-10-20',exercises:[{exerciseId:'x',loadConvention:'assistance-load',sets:[{weight:30,reps:8}]}]}];
+  const comparison=compareExercisePerformance(sessions,'x');assert.equal(comparison.latest.id,'assistance');assert.equal(comparison.latest.estimatedOneRepMax,null);assert.equal(comparison.previous,null);const previousMode=compareExercisePerformance(sessions,'x','per-hand-load');assert.equal(previousMode.latest.id,'per-hand');assert.equal(previousMode.previous,null,'new explicit conventions do not silently compare with legacy unspecified load');
+});
+test('assistance amounts are excluded from logged training volume',()=>{
+  const exercise=defaultExercises[0],session={exercises:[{exerciseId:exercise.id,loadConvention:'assistance-load',sets:[{weight:30,reps:10}]},{exerciseId:exercise.id,loadConvention:'per-hand-load',sets:[{weight:12.5,reps:8}]}]};
+  assert.equal(trainingVolumeForSession(session),100);assert.equal(muscleVolumeForSession(session,defaultExercises)[exercise.primaryMuscles[0]],100);
+});
+test('failed finished-session write preserves the reviewed draft and stored profiles, then retries exactly once',()=>{
+  const storage=new MemoryStorage(),database=migrateToProfileDatabase(createInitialData()),profile=database.profiles[0];
+  profile.sessions.push({id:'existing-session',date:'2026-12-01',name:'Earlier workout',exercises:[{exerciseId:'base-0',sets:[{weight:40,reps:8,rir:2}]}]});
+  const second=createProfile('profile-second','Second');database.profiles.push(second);profile.activeDraft={id:'draft-current',name:'Chest day',date:'2026-12-14',startedAt:'2026-12-14T10:00:00.000Z',finishReview:true,finishReviewAt:'2026-12-14T11:00:00.000Z',exercises:[{exerciseId:'base-0',sets:[{weight:50,reps:8,rir:2,completed:true}]}]};
+  saveProfileDatabase(database,storage);const before=structuredClone(database),storedBefore=storage.getItem(STORAGE_KEY),draft=structuredClone(profile.activeDraft),failingStorage={getItem:key=>storage.getItem(key),setItem:()=>{throw new Error('Storage quota exceeded')}};
+  assert.throws(()=>saveFinishedSessionToProfileDatabase(database,profile.id,draft,draft.finishReviewAt,failingStorage),/Storage quota exceeded/);
+  assert.deepEqual(database,before,'the in-memory profile database is unchanged after failure');assert.equal(storage.getItem(STORAGE_KEY),storedBefore,'the persisted database is unchanged after failure');assert.equal(profile.sessions.length,1);assert.equal(profile.activeDraft.exercises[0].sets[0].weight,50);
+  const saved=saveFinishedSessionToProfileDatabase(database,profile.id,draft,draft.finishReviewAt,storage),restored=loadProfileDatabase(storage),savedProfile=restored.profiles.find(item=>item.id===profile.id);
+  assert.equal(savedProfile.sessions.length,2);assert.equal(savedProfile.sessions.at(-1).exercises[0].sets[0].weight,50);assert.equal(savedProfile.activeDraft,null);assert.deepEqual(restored.profiles.find(item=>item.id==='profile-second'),second);assert.equal(saved.profiles.find(item=>item.id===profile.id).sessions.length,2);
+});
+test('a failed active-draft autosave leaves stored bytes intact and a retry restores the latest edit',()=>{
+  const storage=new MemoryStorage(),database=migrateToProfileDatabase(createInitialData()),profile=database.profiles[0];profile.activeDraft={id:'draft-autosave',date:'2026-12-14',name:'Logging',exercises:[{exerciseId:'base-0',sets:[{weight:'20',reps:'8',completed:false}]}]};saveProfileDatabase(database,storage);const before=storage.getItem(STORAGE_KEY),failingStorage={getItem:key=>storage.getItem(key),setItem:()=>{throw new Error('temporary storage failure')}};
+  profile.activeDraft.exercises[0].sets[0].weight='22.5';assert.throws(()=>saveProfileDatabase(database,failingStorage),/temporary storage failure/);assert.equal(storage.getItem(STORAGE_KEY),before);
+  saveProfileDatabase(database,storage);const restored=loadProfileDatabase(storage);assert.equal(restored.profiles[0].activeDraft.exercises[0].sets[0].weight,'22.5');
 });
 test('changing workout type updates inherited targets and can preserve customized exercise settings',()=>{
   const source=[{entryId:'default',exerciseId:'base-0',...workoutExerciseDefaults('hypertrophy',defaultExercises[0]),inheritsDefaults:true},{entryId:'custom',exerciseId:'base-0',sets:4,repsMin:6,repsMax:8,restSeconds:150,inheritsDefaults:false}],snapshot=structuredClone(source);
@@ -63,8 +133,8 @@ test('restores an active workout draft with its original start time and edited s
 });
 test('finalizes a workout with elapsed duration and only complete, valid sets',()=>{
   const draft={id:'draft-2',date:'2026-10-21',name:'Test session',notes:'Felt good',startedAt:'2026-10-21T17:30:00.000Z',exercises:[
-    {exerciseId:'base-0',sets:[{weight:'40',reps:'10',rir:'2'},{weight:'',reps:'8',rir:'2'},{weight:'bad',reps:'8',rir:'2'},{weight:'40',reps:'0',rir:'2'},{weight:'-1',reps:'8',rir:'2'}]},
-    {exerciseId:'base-1',sets:[{weight:'0',reps:'12',rir:''},{weight:'10',reps:'8',rir:'99'}]}
+    {exerciseId:'base-0',sets:[{weight:'40',reps:'10',rir:'2'},{weight:'99',reps:'9',rir:'2',completed:false},{weight:'',reps:'8',rir:'2'},{weight:'bad',reps:'8',rir:'2'},{weight:'40',reps:'0',rir:'2'},{weight:'40',reps:'8.5',rir:'2'},{weight:'-1',reps:'8',rir:'2'}]},
+    {exerciseId:'base-1',sets:[{weight:'0',reps:'12',rir:''},{weight:'10',reps:'8',rir:'99'},{weight:'52.75',reps:'8',rir:'',completed:true}]}
   ]};
   const completed=finalizeSessionDraft(draft,'2026-10-21T18:00:00.000Z');
   assert.equal(completed.finishedAt,'2026-10-21T18:00:00.000Z');
@@ -72,15 +142,26 @@ test('finalizes a workout with elapsed duration and only complete, valid sets',(
   assert.equal(completed.notes,'Felt good');
   assert.deepEqual(completed.exercises,[
     {exerciseId:'base-0',sets:[{weight:40,reps:10,rir:2}]},
-    {exerciseId:'base-1',sets:[{weight:0,reps:12,rir:0},{weight:10,reps:8,rir:0}]}
+    {exerciseId:'base-1',sets:[{weight:0,reps:12},{weight:10,reps:8},{weight:52.75,reps:8}]}
   ]);
   const storage=new MemoryStorage(),database=migrateToProfileDatabase(createInitialData());database.profiles[0].sessions.push(completed);saveProfileDatabase(database,storage);
   assert.equal(loadProfileDatabase(storage).profiles[0].sessions[0].durationSeconds,1800,'completed elapsed time remains saved with profile workout history');
   assert.equal(typeof draft.exercises[0].sets[0].weight,'string','finalizing should not mutate the active draft');
 });
+test('explicit completion keeps untouched and partial sets out while preserving the prescribed rest and one finished set',()=>{
+  const draft={id:'draft-flags',date:'2026-12-14',name:'Prescription test',startedAt:'2026-12-14T10:00:00.000Z',exercises:[{exerciseId:'base-0',targetRepsMin:6,targetRepsMax:8,targetRestSeconds:135,sets:[{weight:'',reps:'6',completed:false},{weight:'20',reps:'',completed:false},{weight:'0',reps:'8',completed:true}]}]};
+  const saved=finalizeSessionDraft(draft,'2026-12-14T10:10:00.000Z');assert.equal(saved.exercises.length,1);assert.deepEqual(saved.exercises[0].sets,[{weight:0,reps:8}]);assert.equal(saved.exercises[0].targetRestSeconds,135);
+});
 test('does not finalize a session without exercises or a valid logged set',()=>{
   assert.throws(()=>finalizeSessionDraft({exercises:[]}),/Add at least one exercise/);
   assert.throws(()=>finalizeSessionDraft({exercises:[{exerciseId:'base-0',sets:[{weight:'',reps:8,rir:2},{weight:'bad',reps:8,rir:2}]}]}),/Log at least one set/);
+});
+test('exercise completion hands off to the next unfinished entry and has no transition after the final entry',()=>{
+  const entries=[{sets:[{completed:true}]},{sets:[{completed:true}]},{sets:[{completed:false}]},{sets:[{completed:false}]}];
+  assert.deepEqual(nextWorkoutExerciseTransition(entries,1),{fromIndex:1,toIndex:2});
+  assert.deepEqual(nextWorkoutExerciseTransition(entries,2),{fromIndex:2,toIndex:3});
+  assert.equal(nextWorkoutExerciseTransition(entries,3),null);
+  assert.equal(nextWorkoutExerciseTransition(entries,-1),null);
 });
 test('elapsed duration handles valid, malformed, reversed, and legacy timestamps',()=>{
   assert.equal(elapsedSecondsBetween('2026-10-21T17:00:00.000Z','2026-10-21T18:01:05.900Z'),3665);
@@ -132,6 +213,16 @@ test('profile storage preserves separate histories and active drafts across relo
   const storage=new MemoryStorage(),personal=migrateToProfileDatabase(createInitialData());personal.profiles[0].sessions.push({id:'personal-session',date:'2026-10-21',exercises:[]});personal.profiles[0].activeDraft={id:'personal-draft',exercises:[]};const second=createProfile('profile-two','Second');second.sessions.push({id:'second-session',date:'2026-10-22',exercises:[]});personal.profiles.push(second);personal.activeProfileId=second.id;
   saveProfileDatabase(personal,storage);const restored=loadProfileDatabase(storage);
   assert.equal(restored.activeProfileId,'profile-two');assert.deepEqual(restored.profiles.map(p=>p.sessions.map(s=>s.id)),[['personal-session'],['second-session']]);assert.equal(restored.profiles[0].activeDraft.id,'personal-draft');assert.equal(restored.profiles[1].activeDraft,null);
+});
+test('isolated backup round-trip preserves profiles, workouts, schedules, history and active drafts',()=>{
+  const storage=new MemoryStorage(),backupDb=migrateToProfileDatabase(createInitialData()),primary=backupDb.profiles[0],second=createProfile('backup-second','Backup test profile');
+  primary.plans[0].exerciseEntries=primary.plans[0].exerciseIds.map((exerciseId,index)=>({entryId:`entry-${index+1}`,exerciseId,sets:index?3:4,repsMin:index?8:6,repsMax:index?12:8,restSeconds:index?90:120,inheritsDefaults:false}));
+  primary.weeklySchedule={weeks:{'2026-12-14':{assignments:[{weekday:'Tuesday',templateId:primary.plans[0].id}]}}};
+  primary.sessions.push({id:'backup-history',date:'2026-12-14',name:'Saved session',exercises:[{exerciseId:primary.plans[0].exerciseIds[0],sets:[{weight:42.5,reps:8,rir:2}]}]});
+  primary.activeDraft={id:'backup-draft',date:'2026-12-15',name:'Still training',startedAt:'2026-12-15T10:00:00.000Z',exercises:[{exerciseId:primary.plans[0].exerciseIds[0],targetRepsMin:6,targetRepsMax:8,targetRestSeconds:120,sets:[{weight:'45.25',reps:'7',rir:2,completed:false}]}]};
+  second.sessions.push({id:'second-history',date:'2026-12-13',name:'Separate session',exercises:[]});backupDb.profiles.push(second);
+  assert.equal(validateProfileDatabase(backupDb),true);saveProfileDatabase(backupDb,storage);const restored=loadProfileDatabase(storage);
+  assert.deepEqual(restored,backupDb);assert.equal(restored.profiles[0].activeDraft.exercises[0].sets[0].completed,false);assert.equal(restored.profiles[1].sessions[0].id,'second-history');
 });
 test('creates fresh profiles with starter plans and no shared or saved workout data',()=>{
   const a=createProfile('a','Alex'),b=createProfile('b','Blair');a.plans[0].name='Changed only in Alex';a.exercises[0].name='Changed only in Alex';a.sessions.push({id:'a-session',date:'2026-10-21',exercises:[]});
@@ -199,6 +290,20 @@ test('version 2 weekly schedule survives local storage and JSON backup round-tri
   const restored=loadProfileDatabase(storage),imported=migrateToProfileDatabase(JSON.parse(JSON.stringify(restored)));
   assert.deepEqual(workoutAssignmentsForWeek(restored.profiles[0],weekStart).assignments,database.profiles[0].weeklySchedule.weeks[weekStart].assignments);
   assert.deepEqual(imported,restored);
+});
+test('multi-week programs validate, apply as dated schedule snapshots, and preserve workout data',()=>{
+  const database=migrateToProfileDatabase(createInitialData()),profile=database.profiles[0],weekStart='2026-12-07',storage=new MemoryStorage();
+  profile.sessions.push({id:'kept',date:'2026-12-01',name:'Past session',exercises:[]});profile.activeDraft={id:'draft-kept',exercises:[]};
+  const program={id:'four-week',name:'Alternating split',durationWeeks:2,weeks:[{weekNumber:1,assignments:[{weekday:'Tuesday',templateId:'monday'}]},{weekNumber:2,assignments:[{weekday:'Thursday',templateId:'friday'}]}]};profile.programs=[program];
+  assert.equal(validateWorkoutPrograms(profile.programs,profile.plans),true);assert.equal(validateProfileDatabase(database),true);saveProfileDatabase(database,storage);assert.deepEqual(loadProfileDatabase(storage).profiles[0].programs,profile.programs,'definitions persist through local storage and backup-compatible profile serialization');
+  const unchanged=applyWorkoutProgram(profile,program.id,weekStart);assert.equal(unchanged.applied,false);assert.ok(unchanged.conflicts.length>0,'legacy recurring weekdays are reported before replacement');assert.equal(profile.weeklySchedule,undefined);
+  const applied=applyWorkoutProgram(profile,program.id,weekStart,{replaceConflicts:true});assert.equal(applied.applied,true);assert.deepEqual(applied.weekStarts,['2026-12-07','2026-12-14']);assert.deepEqual(workoutAssignmentsForWeek(applied.profile,'2026-12-07').assignments,program.weeks[0].assignments);assert.deepEqual(workoutAssignmentsForWeek(applied.profile,'2026-12-14').assignments,program.weeks[1].assignments);
+  assert.deepEqual(applied.profile.sessions,profile.sessions);assert.deepEqual(applied.profile.activeDraft,profile.activeDraft);assert.deepEqual(profile.weeklySchedule,undefined,'applying a program does not mutate its source profile');
+  assert.deepEqual(workoutAssignmentsForWeek(applied.profile,'2026-12-21').assignments,workoutAssignmentsForWeek(profile,'2026-12-21').assignments,'weeks outside the program remain on their recurring schedule');
+  const scheduledDatabase=structuredClone(database);scheduledDatabase.profiles[0]=applied.profile;saveProfileDatabase(scheduledDatabase,storage);const reloaded=loadProfileDatabase(storage).profiles[0];assert.deepEqual(workoutAssignmentsForWeek(reloaded,'2026-12-14').assignments,program.weeks[1].assignments,'the next program week remains visible after saving and reloading');
+  const invalid=structuredClone(profile);invalid.programs[0].weeks[0].assignments.push({weekday:'Tuesday',templateId:'friday'});assert.equal(validateProfileDatabase(invalid),false);
+  assert.throws(()=>applyWorkoutProgram(profile,program.id,'2026-12-08'),/Monday/);
+  const deleted=withoutWorkoutPlan(profile,'monday');assert.deepEqual(deleted.programs[0].weeks[0].assignments,[]);assert.deepEqual(deleted.sessions,profile.sessions);
 });
 test('dragging a scheduled workout swaps an occupied day or moves to a rest day',()=>{
   const assignments=[{weekday:'Monday',templateId:'push'},{weekday:'Wednesday',templateId:'pull'},{weekday:'Friday',templateId:'legs'}],snapshot=structuredClone(assignments);
