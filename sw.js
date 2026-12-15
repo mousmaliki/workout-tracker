@@ -1,6 +1,6 @@
 const CACHE_PREFIX = 'my-muscle-progress-';
 importScripts('./exercise-media.js');
-const CACHE_NAME = `${CACHE_PREFIX}v54`;
+const CACHE_NAME = `${CACHE_PREFIX}v56`;
 const APP_FILES = [
   './',
   './index.html',

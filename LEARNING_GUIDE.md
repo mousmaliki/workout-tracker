@@ -548,3 +548,20 @@ Validation for the P1 implementation: 69 automated tests pass, including test-on
 ## 2026-12-14 - P2 dashboard, schedule, and workout details
 The Home dashboard compares this week's volume with the same elapsed days of the previous week, which avoids showing a misleading early-week percentage. Workouts cards now use the existing target-muscle illustrations; Add to schedule lives in the card menu and opens a date picker. Replacing an occupied date asks first, and the change remains a schedule draft until Save this week is pressed. Workout Details derives its planned-set count, rest settings, typical duration, last-trained date, and prior-session filter from existing workout and history records. Install access and profile renaming are in Profile. The change reuses current data and history; no session schema or workout-history values were changed. Automated checks passed (69 tests plus JavaScript syntax checks). Physical-phone checks for the date flow, long workout names, and filtered history remain outstanding.
 P2 action 18 follow-up: the Home dashboard's Today's Workout title is an inspection link with a return path to Home. Its compact More menu contains Edit workout and Change workout. When there is no scheduled workout, the dashboard offers Choose a workout, Get suggestions, Plan your week, and a lower-priority Start empty workout action. These links reuse the saved workout detail, suggestion, schedule, and active-session flows rather than creating parallel state.
+### Session-only exercise order and weight units
+
+An active workout is created from a saved workout template, but its exercise entries are copied into the session draft. A temporary order chosen by dragging exercise tiles on Workout Details is applied to copied entries by their unique entry IDs, so duplicate movements stay distinct and the saved template remains untouched. During a session, the visible exercise list lets the user swap a pending movement with the current position. Each full exercise entry moves intact, and transition/rest references are updated to keep the completed set associated with the right exercise. Home has no reorder action.
+
+Each session exercise now records `weightUnit` as `kg` or `lb`. Older records that do not have this field continue to mean kilograms. Changing the unit converts the entered set values so the physical load stays approximately equivalent. Progress calculations convert the recorded value to kilograms before summing volume or comparing strength, while session and history views display the unit used at entry. Replacement options are derived from the target exercise's primary muscles plus the workout's unambiguous Push, Pull, or Legs split. The replacement is a session change; the workout template is preserved.
+
+Validation: automated checks cover queue selection during a transition, timer ownership, replacement compatibility, unit conversion and cross-unit volume/strength comparisons. `npm.cmd test` passes 74 tests. Android touch and gym-use review remains outstanding.
+
+
+### Follow-up: match the gym workflow
+
+The user preferred direct gestures over extra actions. Workout Details now uses the exercise tiles themselves for temporary drag ordering; Home has no order control. In an active session, the exercise list stays expanded under the current exercise. Tapping a pending exercise swaps it with the current position, so the selected one becomes active and the prior one remains later in the list. The swap helper clones the active draft and remaps transition and completed-set timer references before saving.
+
+The kg/lb pill is positioned in the left column and aligned vertically with the weight and repetitions input fields. It stays outside the weight label, so it does not add another field row. Validation for this refinement: 75 automated tests pass; the Android touch and visual check remains outstanding.
+
+
+The user noticed the initial pill position sat too high. CSS now aligns it with the input fields on desktop and mobile; the Android visual check remains the final confirmation.

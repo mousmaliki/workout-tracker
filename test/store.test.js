@@ -2,15 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../exercise-catalog.js';
 import '../core.js';
-const {STORAGE_KEY,loadData,saveData,createInitialData,defaultExercises,validateExerciseCatalog,finalizeSessionDraft,saveFinishedSessionToProfileDatabase,editSavedWorkoutSet,nextWorkoutExerciseTransition,startTransitionRestTimer,isPendingWorkoutExercise,isValidWorkoutSet,editCompletedWorkoutSet,undoCompletedWorkoutSet,carryForwardSetResults,workoutLoadConvention,trainingVolumeForSession,muscleVolumeForSession,compareExercisePerformance,elapsedSecondsBetween,sessionDurationSeconds,formatElapsedDuration,validateProfileDatabase,validateWorkoutPrograms,applyWorkoutProgram,migrateToProfileDatabase,validateWorkoutTemplateDatabase,migrateProfileDatabaseV2ToV3,workoutAssignmentsForWeek,moveOrSwapWorkoutAssignment,moveWorkoutExerciseEntry,saveWorkoutWeek,resetWorkoutWeek,moveWorkoutToWeekday,createProfile,withoutWorkoutPlan,syncBuiltInExerciseCatalog,loadProfileDatabaseState,loadProfileDatabase,saveProfileDatabase,findPreviousSession,workoutExerciseDefaults,updateWorkoutExerciseDefaults}=globalThis.MMPCore;
+const {STORAGE_KEY,loadData,saveData,createInitialData,defaultExercises,validateExerciseCatalog,finalizeSessionDraft,saveFinishedSessionToProfileDatabase,editSavedWorkoutSet,nextWorkoutExerciseTransition,startTransitionRestTimer,isPendingWorkoutExercise,prioritizePendingWorkoutExercise,swapActiveWorkoutExercise,isValidWorkoutSet,editCompletedWorkoutSet,undoCompletedWorkoutSet,carryForwardSetResults,workoutLoadConvention,weightToKilograms,convertWeightUnit,compatibleExerciseReplacements,trainingVolumeForSession,muscleVolumeForSession,compareExercisePerformance,elapsedSecondsBetween,sessionDurationSeconds,formatElapsedDuration,validateProfileDatabase,validateWorkoutPrograms,applyWorkoutProgram,migrateToProfileDatabase,validateWorkoutTemplateDatabase,migrateProfileDatabaseV2ToV3,workoutAssignmentsForWeek,moveOrSwapWorkoutAssignment,moveWorkoutExerciseEntry,saveWorkoutWeek,resetWorkoutWeek,moveWorkoutToWeekday,createProfile,withoutWorkoutPlan,syncBuiltInExerciseCatalog,loadProfileDatabaseState,loadProfileDatabase,saveProfileDatabase,findPreviousSession,workoutExerciseDefaults,updateWorkoutExerciseDefaults}=globalThis.MMPCore;
 
 class MemoryStorage { constructor(){this.data=new Map()} getItem(k){return this.data.has(k)?this.data.get(k):null} setItem(k,v){this.data.set(k,String(v))} }
 
 test('duplicate entry notes and personal discovery/settings survive backup without crossing profiles',()=>{
   const db=migrateToProfileDatabase(createInitialData()),p=db.profiles[0],exercise=p.exercises[0],defaults=workoutExerciseDefaults('strength',exercise);
   p.plans[0].exerciseIds=[exercise.id,exercise.id];p.plans[0].exerciseEntries=[{...defaults,entryId:'one',exerciseId:exercise.id,notes:'Seat 4'},{...defaults,entryId:'two',exerciseId:exercise.id,notes:'Seat 7'}];
+  p.sessions.push(finalizeSessionDraft({id:'lb-session',name:'Logged in pounds',date:'2026-12-10',startedAt:'2026-12-10T10:00:00.000Z',exercises:[{exerciseId:exercise.id,weightUnit:'lb',sets:[{weight:45,reps:8,completed:true}]}]},'2026-12-10T10:40:00.000Z'));
   p.favoriteExerciseIds=[exercise.id];p.favoriteWorkoutIds=[p.plans[0].id];p.uiPreferences={rir:false,increment:1.25,keepAwake:true};db.profiles.push(createProfile('second','Second'));
   const storage=new MemoryStorage();saveProfileDatabase(db,storage);const restored=migrateToProfileDatabase(JSON.parse(storage.getItem(STORAGE_KEY)));
+  assert.equal(restored.profiles[0].sessions[0].exercises[0].weightUnit,'lb','per-exercise units survive a backup round-trip');
   assert.deepEqual(restored.profiles[0].plans[0].exerciseEntries.map(e=>e.notes),['Seat 4','Seat 7']);assert.equal(restored.profiles[0].uiPreferences.increment,1.25);assert.deepEqual(restored.profiles[0].favoriteExerciseIds,[exercise.id]);assert.equal(restored.profiles[1].favoriteExerciseIds,undefined);
   const moved=moveWorkoutExerciseEntry(restored.profiles[0].plans[0].exerciseEntries,0,1);assert.equal(moved[0].notes,'Seat 7');assert.equal(moved[1].notes,'Seat 4');
   const migrated=migrateProfileDatabaseV2ToV3(restored);assert.deepEqual(migrated.profiles[0].workoutTemplates[0].exercises.map(e=>e.notes),['Seat 4','Seat 7']);
@@ -54,6 +56,49 @@ test('actual set results replace untouched suggestions and preserve deliberate f
 test('deferred and skipped exercises do not become the next automatic transition',()=>{
   const entries=[{sets:[{completed:true}]},{deferred:true,sets:[{completed:false}]},{skipped:true,sets:[{completed:false}]},{sets:[{completed:false}]}];
   assert.equal(isPendingWorkoutExercise(entries[1]),false);assert.deepEqual(nextWorkoutExerciseTransition(entries,0),{fromIndex:0,toIndex:3});
+});
+
+test('choosing a later pending exercise moves it to the front of the session queue without losing prior work',()=>{
+  const draft={focusExerciseIndex:0,exercises:[{exerciseId:'a',sets:[{weight:20,reps:8,completed:false}]},{exerciseId:'b',sets:[{weight:30,reps:8,completed:false}]},{exerciseId:'done',sets:[{weight:10,reps:8,completed:true}]},{exerciseId:'c',sets:[{weight:40,reps:8,completed:false}]}]};
+  const reordered=prioritizePendingWorkoutExercise(draft,3);
+  assert.deepEqual(reordered.exercises.map(entry=>entry.exerciseId),['c','a','done','b']);
+  assert.equal(reordered.focusExerciseIndex,0);assert.equal(reordered.exercises[1].sets[0].completed,false);assert.equal(draft.exercises[0].exerciseId,'a','the source draft is unchanged');
+  assert.throws(()=>prioritizePendingWorkoutExercise(draft,2),/unfinished exercise/);
+});
+
+test('changing the next exercise during a transition preserves completed work and timer ownership',()=>{
+  const draft={exerciseTransition:{fromIndex:0,toIndex:1},focusExerciseIndex:null,restTimer:{startedAt:'2026-12-14T10:00:00.000Z',durationSeconds:90,completedSet:{exerciseIndex:0,setIndex:2}},exercises:[{exerciseId:'completed',sets:[{completed:true},{completed:true},{weight:50,reps:5,completed:true}]},{exerciseId:'first-pending',sets:[{completed:false}]},{exerciseId:'chosen',sets:[{completed:false}]}]};
+  const reordered=prioritizePendingWorkoutExercise(draft,2);
+  assert.deepEqual(reordered.exercises.map(entry=>entry.exerciseId),['completed','chosen','first-pending']);
+  assert.deepEqual(reordered.exerciseTransition,{fromIndex:0,toIndex:1});
+  assert.deepEqual(reordered.restTimer.completedSet,{exerciseIndex:0,setIndex:2});
+  assert.equal(reordered.focusExerciseIndex,null);assert.equal(draft.exerciseTransition.toIndex,1,'the persisted source draft remains unchanged');
+});
+test('swapping an active exercise with a later planned exercise preserves both entries and transition references',()=>{
+  const draft={focusExerciseIndex:0,exercises:[{exerciseId:'current',sets:[{weight:20,reps:8,completed:true}]},{exerciseId:'middle',sets:[{completed:false}]},{exerciseId:'selected',sets:[{weight:35,reps:8,completed:false}]}]};
+  const swapped=swapActiveWorkoutExercise(draft,0,2);assert.deepEqual(swapped.exercises.map(entry=>entry.exerciseId),['selected','middle','current']);assert.equal(swapped.focusExerciseIndex,0);assert.deepEqual(swapped.exercises[2].sets,draft.exercises[0].sets);assert.equal(draft.exercises[0].exerciseId,'current');
+  const transitionDraft={exerciseTransition:{fromIndex:0,toIndex:1},restTimer:{completedSet:{exerciseIndex:0,setIndex:0}},exercises:[{exerciseId:'done',sets:[{completed:true}]},{exerciseId:'up-next',sets:[{completed:false}]},{exerciseId:'picked',sets:[{completed:false}]}]};
+  const transitionSwap=swapActiveWorkoutExercise(transitionDraft,1,2);assert.deepEqual(transitionSwap.exercises.map(entry=>entry.exerciseId),['done','picked','up-next']);assert.deepEqual(transitionSwap.exerciseTransition,{fromIndex:0,toIndex:1});assert.deepEqual(transitionSwap.restTimer.completedSet,{exerciseIndex:0,setIndex:0});assert.equal(transitionSwap.focusExerciseIndex,null);
+  assert.throws(()=>swapActiveWorkoutExercise(draft,0,0),/different unfinished exercise/);
+});
+test('replacement options match the same target muscle or the workout push-pull-legs split',()=>{
+  const ids=compatibleExerciseReplacements(defaultExercises,'base-18',['base-18','base-22']).map(exercise=>exercise.id);
+  assert.ok(ids.includes('base-19'),'incline press shares the chest target');
+  assert.ok(ids.includes('base-23'),'triceps work matches the push split');
+  assert.ok(!ids.includes('base-0'),'lat pulldown is outside the push split');
+  assert.ok(!ids.includes('base-18'),'the selected movement is not offered as its own replacement');
+});
+
+test('weight units convert for display while volume and strength comparisons normalize to kilograms',()=>{
+  assert.equal(convertWeightUnit(100,'kg','lb'),220.46);assert.equal(convertWeightUnit(220.46,'lb','kg'),100);
+  assert.equal(weightToKilograms(100),100);assert.ok(Math.abs(weightToKilograms(220.46,'lb')-100)<0.01);
+  const exercise=defaultExercises.find(item=>item.id==='base-18'),sessions=[
+    {id:'kg-session',date:'2026-12-01',exercises:[{exerciseId:exercise.id,weightUnit:'kg',sets:[{weight:100,reps:5}]}]},
+    {id:'lb-session',date:'2026-12-08',exercises:[{exerciseId:exercise.id,weightUnit:'lb',sets:[{weight:220.46,reps:5}]}]}
+  ];
+  assert.equal(trainingVolumeForSession(sessions[0]),500);assert.ok(Math.abs(trainingVolumeForSession(sessions[1])-500)<0.1);
+  assert.ok(Math.abs(muscleVolumeForSession(sessions[1],[exercise]).Chest-500)<0.1);
+  const comparison=compareExercisePerformance(sessions,exercise.id);assert.ok(Math.abs(comparison.latest.estimatedOneRepMax-comparison.previous.estimatedOneRepMax)<0.01);
 });
 test('between-exercise rest starts on explicit entry and belongs to the completed transition',()=>{
   const entries=[{targetRestSeconds:60,sets:[{weight:20,reps:8,completed:true}]},{exerciseId:'next',targetRestSeconds:90,sets:[{completed:false}]}],transition={fromIndex:0,toIndex:1};

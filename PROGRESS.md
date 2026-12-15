@@ -270,6 +270,31 @@ Next: refresh the local app on the phone and work through the Android review che
 
 ### 2026-12-14 - GitHub Pages deployment diagnosis
 
-The latest pushed commit did not reach the live site because its GitHub Pages Actions build failed. The failure annotation identified invalid UTF-8 bytes in `LEARNING_GUIDE.md`. Converted the stray Windows-1252 curly quotation marks to UTF-8 while preserving the other existing file bytes. Local validation confirms the complete guide now decodes as UTF-8. The fix has not been committed or pushed, so deployment remains pending.
+The `Fix Pages UTF-8 build` commit was pushed and its GitHub Pages Actions run completed successfully. The live site returns the current app shell and service-worker cache version `v54`. The commit changes only `LEARNING_GUIDE.md` and `PROGRESS.md`; it contains no application code changes. Local checks pass: 70/70 tests, JavaScript syntax checks, and commit whitespace check. The user reports that the phone still loads an older app with a non-working workout-start action, including when opening the Pages URL directly after uninstalling the PWA. This is consistent with a stale phone service worker, but phone-side state is not directly inspectable here.
 
-Next: commit and push `LEARNING_GUIDE.md` and `PROGRESS.md`, then confirm the GitHub Pages workflow succeeds before refreshing the phone app.
+The user confirmed Profile has no update button and reports Home became empty in regular Chrome after force-stopping Chrome and reopening the site. The same Pages URL works on the phone in a fresh Incognito session. This isolates the failure to regular Chrome profile state (site cache/service worker or site data), rather than general phone compatibility. No workout data has been cleared.
+
+The user confirmed a backup was exported from regular Chrome.
+
+Next: reset only `mousmaliki.github.io` site data in regular Chrome, reopen the Pages URL, import the saved backup, then verify profiles/history and workout start. Do not clear data for other sites or Chrome globally.
+
+### 2026-12-15 - Gym-use workflow and weight units
+
+Implemented the four gym-use requests. Before starting a saved workout, users can open **Adjust order** from Home or Workout Details, reorder entries by touch hold-and-drag or pointer drag, then start with that temporary order. The saved workout and repeated-entry identities remain unchanged. During a workout, **Choose another exercise** is available from the current exercise and exercise-transition card. Choosing an unfinished entry moves it to the front of the pending queue; existing completed work, transition references, and rest timer set ownership are preserved, and the former exercise remains available to return to.
+
+**Replace exercise** now filters to candidates sharing a target muscle or matching a single derived Push, Pull, or Legs split. Replacements continue to affect only the active session. The active weight field has a per-exercise kg/lb toggle. It converts entered set values on switch, carries the unit into history and backups, defaults older records to kg, and normalizes volume and strength calculations to kg. Increment controls follow the selected display unit while retaining the configured kg increment as the preference.
+
+Validation: `npm.cmd test` passes 74/74, including queue/timer preservation, replacement compatibility, unit conversions, cross-unit metrics, and backup round-trip coverage. `node --check` passes for app/core/service-worker/test files; `git diff --check` passes. The service-worker cache is v55. Physical Android touch/drag and gym review is still needed; no commit, push, or deployment was made.
+
+The user reviewed these changes and requested interaction refinements. See the following entry for the revised touch flow.
+
+### 2026-12-15 - Gym-use interaction refinement
+
+Applied the user's UI corrections. Removed the reorder control from Home and Workout Details. Dragging the full exercise tile directly in Workout Details now sets a temporary order for the next start. The active workout exercise list is expanded beneath the current exercise; tapping another unfinished item swaps it into the current position and moves the former current entry to the tapped item's list position. The standalone **Choose another exercise** control is gone. The kg/lb toggle now aligns vertically with the weight and reps inputs in the left column, instead of sitting on a separate line above them.
+
+Validation: `npm.cmd test` passes 75/75, including new data-level coverage for position swaps and transition/rest reference preservation. `node --check` passes for the modified JavaScript files and `git diff --check` passes. Actual Android layout and touch-drag review is pending.
+
+Next: refresh the local app on the phone. On Workout Details, drag a tile and start the session to confirm the temporary order; during a session, tap a pending exercise in the visible list and verify the two entries change places while the selected exercise becomes active; check that the kg/lb control is above Set 1 and does not add a row inside the weight field.
+
+
+Toggle alignment follow-up: lowered the kg/lb pill to the input-field row (with a small phone-width offset for the taller mobile inputs). It remains outside the weight label so the existing set-entry layout does not reflow. Validation was a CSS review and `git diff --check`; physical phone confirmation is still pending.
